@@ -534,9 +534,21 @@ def test_start_only_for_owner(mock_bot, dp, notifier):
     messages = sent_messages(mock_bot)
     assert len(messages) == 1
     assert "работает" in messages[0][1]
+    for command in ("/help", "/stats", "/newlink", "/export"):
+        assert command in messages[0][1]
 
     mock_bot.session.reset_mock()
     run_flow(dp, mock_bot, notifier, [{"message": make_message(999, "/start")}])
+    assert sent_methods(mock_bot) == []
+
+    mock_bot.session.reset_mock()
+    run_flow(dp, mock_bot, notifier, [{"message": make_message(OWNER_ID, "/help")}])
+    messages = sent_messages(mock_bot)
+    assert len(messages) == 1
+    assert "/newlink" in messages[0][1] and "/export" in messages[0][1]
+
+    mock_bot.session.reset_mock()
+    run_flow(dp, mock_bot, notifier, [{"message": make_message(999, "/help")}])
     assert sent_methods(mock_bot) == []
 
 

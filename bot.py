@@ -372,6 +372,16 @@ async def process_member_event(
         logging.error("Не удалось поставить уведомление в очередь: %s", e)
 
 
+HELP_TEXT = (
+    "Команды:\n"
+    "/start - проверка бота\n"
+    "/help - список команд\n"
+    "/stats - статистика по ссылкам\n"
+    "/newlink <название> - создать пригласительную ссылку (до 32 символов)\n"
+    "/export - прислать log.csv"
+)
+
+
 def create_dispatcher(
     owner_id: int, channel_id: int, csv_path: Path, notifier: NotificationQueue
 ) -> Dispatcher:
@@ -380,7 +390,12 @@ def create_dispatcher(
     @dp.message(CommandStart())
     async def on_start(message: Message) -> None:
         if message.from_user and message.from_user.id == owner_id:
-            await message.answer("Бот работает и следит за каналом.")
+            await message.answer("Бот работает и следит за каналом.\n\n" + HELP_TEXT)
+
+    @dp.message(Command("help"))
+    async def on_help(message: Message) -> None:
+        if message.from_user and message.from_user.id == owner_id:
+            await message.answer(HELP_TEXT)
 
     @dp.message(Command("stats"))
     async def on_stats(message: Message) -> None:
