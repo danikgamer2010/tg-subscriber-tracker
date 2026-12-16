@@ -3,6 +3,10 @@
 Бот следит за подписками и отписками в вашем канале, пишет вам в личные сообщения
 и ведёт `log.csv`.
 
+[English version](README.en.md)
+
+[![tests](https://github.com/danikgamer2010/tg-subscriber-tracker/actions/workflows/tests.yml/badge.svg)](https://github.com/danikgamer2010/tg-subscriber-tracker/actions/workflows/tests.yml)
+
 ## Что лежит в папке
 
 - `bot.py` — код бота
@@ -188,3 +192,9 @@ Webhook на бесплатном тарифе недоступен, но бот
 - Токен и `.env` никому не передавайте.
 - Бот должен быть администратором канала с правом "Пригласительные ссылки" (Invite users
   via link), иначе `/newlink` не создаст ссылку, а подписки не будут привязаны к ссылкам.
+
+## Участие и лицензия
+
+Баги и pull request-ы приветствуются: запускайте `python -m pytest -q` перед отправкой,
+не коммитьте `.env`, токены и личные данные. Подробнее — в [CONTRIBUTING.md](CONTRIBUTING.md).
+Лицензия MIT — см. [LICENSE](LICENSE).
