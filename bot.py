@@ -197,6 +197,82 @@ def join_link(event: ChatMemberUpdated) -> tuple[str, str]:
     return link.name or UNNAMED_LINK, link.invite_link or NO_LINK
 
 
+def links_path(csv_path: Path) -> Path:
+    return csv_path.with_name("links.json")
+
+
+def load_links(csv_path: Path) -> list[dict]:
+    path = links_path(csv_path)
+    if not path.exists():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        logging.warning("Не удалось прочитать %s", path.name)
+        return []
+    if not isinstance(data, list):
+        return []
+    links: list[dict] = []
+    for item in data:
+        if isinstance(item, dict) and item.get("url"):
+            links.append(
+                {
+                    "name": str(item.get("name") or UNNAMED_LINK),
+                    "url": str(item["url"]),
+                    "deleted": bool(item.get("deleted", False)),
+                }
+            )
+    return links
+
+
+def save_links(csv_path: Path, links: list[dict]) -> None:
+    path = links_path(csv_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(links, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def register_link(csv_path: Path, name: str, url: str) -> None:
+    links = load_links(csv_path)
+    links.append({"name": name, "url": url, "deleted": False})
+    save_links(csv_path, links)
+
+
+def find_link(csv_path: Path, query: str) -> dict | None:
+    # Сначала реестр ссылок, затем история из CSV (для ссылок, созданных до /newlink)
+    for item in reversed(load_links(csv_path)):
+        if item["url"] == query or item["name"] == query:
+            return item
+    history: list[tuple[str, str]] = []
+    for row in all_data_rows(csv_path):
+        if len(row) > 6 and row[6] and row[6] != NO_LINK:
+            pair = (row[5] if len(row) > 5 and row[5] else UNNAMED_LINK, row[6])
+            if pair not in history:
+                history.append(pair)
+    for name, url in reversed(history):
+        if url == query or name == query:
+            return {"name": name, "url": url, "deleted": False}
+    return None
+
+
+def mark_link_deleted(csv_path: Path, name: str, url: str) -> None:
+    links = load_links(csv_path)
+    for item in links:
+        if item["url"] == url:
+            item["deleted"] = True
+            break
+    else:
+        links.append({"name": name, "url": url, "deleted": True})
+    save_links(csv_path, links)
+
+
+def is_deleted_link(csv_path: Path, link_url: str) -> bool:
+    if not link_url or link_url == NO_LINK:
+        return False
+    return any(item["deleted"] and item["url"] == link_url for item in load_links(csv_path))
+
+
 def build_row(
     event: ChatMemberUpdated, status: str, link_name: str, link_url: str
 ) -> list[str]:
@@ -353,6 +429,10 @@ async def process_member_event(
     else:
         link_name, link_url = find_last_join(csv_path, event.new_chat_member.user.id)
 
+    # По удалённой ссылке события больше не фиксируем
+    if is_deleted_link(csv_path, link_url):
+        return
+
     # Сначала CSV, потом уведомление
     csv_error = False
     try:
@@ -378,6 +458,7 @@ HELP_TEXT = (
     "/help - список команд\n"
     "/stats - статистика по ссылкам\n"
     "/newlink <название> - создать пригласительную ссылку (до 32 символов)\n"
+    "/deletelink <название или URL> - удалить пригласительную ссылку\n"
     "/export - прислать log.csv"
 )
 
@@ -435,7 +516,43 @@ def create_dispatcher(
             logging.error("Не удалось создать пригласительную ссылку: %s", e)
             await message.answer(f"Не удалось создать ссылку: {e}")
             return
+        try:
+            register_link(csv_path, name, link.invite_link)
+        except OSError as e:
+            logging.error("Не удалось сохранить ссылку в links.json: %s", e)
         await message.answer(f'Ссылка "{name}" создана: {link.invite_link}')
+
+    @dp.message(Command("deletelink"))
+    async def on_deletelink(message: Message, bot: Bot) -> None:
+        if not (message.from_user and message.from_user.id == owner_id):
+            return
+        parts = (message.text or "").split(maxsplit=1)
+        query = parts[1].strip() if len(parts) > 1 else ""
+        if not query:
+            await message.answer("Использование: /deletelink <название или URL>")
+            return
+        entry = find_link(csv_path, query)
+        if entry is None:
+            await message.answer("Ссылка не найдена.")
+            return
+        if entry["deleted"]:
+            await message.answer(f'Ссылка "{entry["name"]}" уже удалена.')
+            return
+        try:
+            await bot.revoke_chat_invite_link(chat_id=channel_id, invite_link=entry["url"])
+        except Exception as e:
+            logging.error("Не удалось удалить пригласительную ссылку: %s", e)
+            await message.answer(f"Не удалось удалить ссылку: {e}")
+            return
+        try:
+            mark_link_deleted(csv_path, entry["name"], entry["url"])
+        except OSError as e:
+            logging.error("Не удалось сохранить links.json: %s", e)
+            await message.answer("Ссылка отозвана в Telegram, но отметка об удалении не сохранилась.")
+            return
+        await message.answer(
+            f'Ссылка "{entry["name"]}" удалена, подписки и отписки по ней больше не фиксируются.'
+        )
 
     @dp.chat_member(ChatMemberUpdatedFilter(JOIN_TRANSITION), F.chat.id == channel_id)
     async def on_join(event: ChatMemberUpdated) -> None:

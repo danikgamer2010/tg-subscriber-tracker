@@ -3,6 +3,7 @@
 log.csv
 pending.csv
 outbox.jsonl
+links.json
 log_backup_*.csv
 pending_backup_*.csv
 __pycache__/

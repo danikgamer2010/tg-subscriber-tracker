@@ -463,7 +463,7 @@ def test_export_csv(mock_bot, dp, notifier, tmp_path):
     assert sent_methods(mock_bot) == []
 
 
-def test_newlink_owner(mock_bot, dp, notifier):
+def test_newlink_owner(mock_bot, dp, notifier, tmp_path):
     created = make_link("Акция", "https://t.me/+newlink")
     mock_bot.create_chat_invite_link = AsyncMock(return_value=created)
     run_flow(
@@ -476,6 +476,151 @@ def test_newlink_owner(mock_bot, dp, notifier):
     messages = sent_messages(mock_bot)
     assert len(messages) == 1
     assert "https://t.me/+newlink" in messages[0][1]
+    assert bot_module.load_links(tmp_path / "log.csv") == [
+        {"name": "Акция", "url": "https://t.me/+newlink", "deleted": False}
+    ]
+
+
+def test_deletelink_stops_tracking(mock_bot, dp, notifier, tmp_path):
+    link = make_link("Акция", "https://t.me/+del")
+    mock_bot.create_chat_invite_link = AsyncMock(return_value=link)
+    mock_bot.revoke_chat_invite_link = AsyncMock(return_value=link)
+    user1 = make_user(uid=901, username="u901")
+    user2 = make_user(uid=902, username="u902")
+    user3 = make_user(uid=903, username="u903")
+    other = make_link("Другая", "https://t.me/+other")
+
+    async def scenario():
+        async def drain():
+            task = asyncio.create_task(notifier.worker(mock_bot))
+            try:
+                await notifier.queue.join()
+            finally:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+
+        await dp.feed_update(
+            mock_bot, Update(update_id=1, message=make_message(OWNER_ID, "/newlink Акция"))
+        )
+        mock_bot.session.reset_mock()
+
+        await dp.feed_update(
+            mock_bot, Update(update_id=2, chat_member=make_event(user1, True, invite_link=link))
+        )
+        await drain()
+        assert len(sent_messages(mock_bot)) == 1
+        rows = read_csv(tmp_path / "log.csv")
+        assert rows[1][5:] == ["Акция", "https://t.me/+del"]
+        mock_bot.session.reset_mock()
+
+        await dp.feed_update(
+            mock_bot,
+            Update(update_id=3, message=make_message(OWNER_ID, "/deletelink Акция")),
+        )
+        mock_bot.revoke_chat_invite_link.assert_awaited_once_with(
+            chat_id=CHANNEL_ID, invite_link="https://t.me/+del"
+        )
+        assert "удалена" in sent_messages(mock_bot)[0][1]
+        assert bot_module.load_links(tmp_path / "log.csv")[0]["deleted"] is True
+        mock_bot.session.reset_mock()
+
+        # Новая подписка по удалённой ссылке игнорируется
+        await dp.feed_update(
+            mock_bot, Update(update_id=4, chat_member=make_event(user2, True, invite_link=link))
+        )
+        await drain()
+        assert sent_methods(mock_bot) == []
+        assert len(read_csv(tmp_path / "log.csv")) == 2
+
+        # Отписка ранее подписавшегося по этой ссылке тоже игнорируется
+        await dp.feed_update(
+            mock_bot, Update(update_id=5, chat_member=make_event(user1, False))
+        )
+        await drain()
+        assert sent_methods(mock_bot) == []
+        assert len(read_csv(tmp_path / "log.csv")) == 2
+
+        # Другие ссылки продолжают работать
+        await dp.feed_update(
+            mock_bot, Update(update_id=6, chat_member=make_event(user3, True, invite_link=other))
+        )
+        await drain()
+        assert len(sent_messages(mock_bot)) == 1
+        assert len(read_csv(tmp_path / "log.csv")) == 3
+
+    asyncio.run(scenario())
+
+
+def test_deletelink_validation(mock_bot, dp, notifier):
+    mock_bot.revoke_chat_invite_link = AsyncMock()
+
+    run_flow(
+        dp, mock_bot, notifier, [{"message": make_message(999, "/deletelink Акция")}]
+    )
+    assert mock_bot.revoke_chat_invite_link.await_count == 0
+    assert sent_methods(mock_bot) == []
+
+    run_flow(
+        dp, mock_bot, notifier, [{"message": make_message(OWNER_ID, "/deletelink")}]
+    )
+    assert "Использование" in sent_messages(mock_bot)[0][1]
+
+    mock_bot.session.reset_mock()
+    run_flow(
+        dp,
+        mock_bot,
+        notifier,
+        [{"message": make_message(OWNER_ID, "/deletelink Нет такой")}],
+    )
+    assert "не найдена" in sent_messages(mock_bot)[0][1]
+    assert mock_bot.revoke_chat_invite_link.await_count == 0
+
+
+def test_deletelink_by_url_from_csv_history(mock_bot, dp, notifier, tmp_path):
+    link = make_link("Legacy", "https://t.me/+legacy")
+    user = make_user(uid=910, username="u910")
+    run_flow(
+        dp, mock_bot, notifier, [{"chat_member": make_event(user, True, invite_link=link)}]
+    )
+    mock_bot.revoke_chat_invite_link = AsyncMock(return_value=link)
+    mock_bot.session.reset_mock()
+
+    run_flow(
+        dp,
+        mock_bot,
+        notifier,
+        [{"message": make_message(OWNER_ID, "/deletelink https://t.me/+legacy")}],
+    )
+    mock_bot.revoke_chat_invite_link.assert_awaited_once_with(
+        chat_id=CHANNEL_ID, invite_link="https://t.me/+legacy"
+    )
+    assert "удалена" in sent_messages(mock_bot)[0][1]
+    assert bot_module.is_deleted_link(tmp_path / "log.csv", "https://t.me/+legacy")
+
+    mock_bot.session.reset_mock()
+    run_flow(
+        dp,
+        mock_bot,
+        notifier,
+        [{"message": make_message(OWNER_ID, "/deletelink https://t.me/+legacy")}],
+    )
+    assert "уже удалена" in sent_messages(mock_bot)[0][1]
+    assert mock_bot.revoke_chat_invite_link.await_count == 1
+
+
+def test_deletelink_revoke_error_keeps_link_active(mock_bot, dp, notifier, tmp_path):
+    link = make_link("Акция", "https://t.me/+err")
+    mock_bot.create_chat_invite_link = AsyncMock(return_value=link)
+    mock_bot.revoke_chat_invite_link = AsyncMock(side_effect=RuntimeError("нет прав"))
+    run_flow(dp, mock_bot, notifier, [{"message": make_message(OWNER_ID, "/newlink Акция")}])
+    mock_bot.session.reset_mock()
+
+    run_flow(
+        dp, mock_bot, notifier, [{"message": make_message(OWNER_ID, "/deletelink Акция")}]
+    )
+    assert "Не удалось удалить ссылку" in sent_messages(mock_bot)[0][1]
+    assert bot_module.load_links(tmp_path / "log.csv")[0]["deleted"] is False
 
 
 def test_newlink_validation_and_access(mock_bot, dp, notifier):
@@ -534,7 +679,7 @@ def test_start_only_for_owner(mock_bot, dp, notifier):
     messages = sent_messages(mock_bot)
     assert len(messages) == 1
     assert "работает" in messages[0][1]
-    for command in ("/help", "/stats", "/newlink", "/export"):
+    for command in ("/help", "/stats", "/newlink", "/deletelink", "/export"):
         assert command in messages[0][1]
 
     mock_bot.session.reset_mock()

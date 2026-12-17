@@ -98,6 +98,7 @@ Stop the bot with `Ctrl+C`.
 - `/help` — command list.
 - `/stats` — per-link stats: unique users joined, left, and remained; plus total unsubscribes.
 - `/newlink <name>` — creates an invite link in the channel (name up to 32 characters) and returns it.
+- `/deletelink <name or URL>` — revokes an invite link in Telegram and marks it deleted in `links.json`. After that, joins and leaves via this link are no longer recorded: no CSV rows and no notifications. Existing `log.csv` rows and `/stats` history remain.
 - `/export` — sends `log.csv` as a document.
 
 ## Data and storage
@@ -111,6 +112,8 @@ Stop the bot with `Ctrl+C`.
 - Values starting with `=`, `+`, `-`, `@` get a leading apostrophe so Excel treats them as text.
 - If `log.csv` is locked by Excel, new rows go to `pending.csv` and are merged on the next write
   or after restart.
+- Links created via `/newlink` are stored in `links.json` next to `log.csv`. If a link is missing
+  from the registry, `/deletelink` searches for it by name or URL in `log.csv`.
 
 ## Tests
 
@@ -123,7 +126,8 @@ Tests use mocks and never contact Telegram.
 ## Free deployment: FadeHost
 
 FadeHost offers a free plan without a card: one bot 24/7, 256 MB RAM, 0.25 vCPU, 3 GB disk,
-1 GB traffic per day. Polling bots stay online; data in `/data` survives deploys and restarts.
+1 GB traffic per day. Polling bots stay online; data in `/data` survives deploys and restarts
+(`log.csv`, `pending.csv`, `outbox.jsonl`, `links.json`).
 The free plan has no webhook support, which polling does not need.
 
 1. Push the repository to GitHub (public or private) or upload the code in the FadeHost panel.
