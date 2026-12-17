@@ -155,6 +155,7 @@ def test_subscribe_without_link(mock_bot, dp, notifier, tmp_path):
             "link_name",
             "link_url",
             "duration",
+            "channel_id",
         ],
         [
             "16.12.2026 15:00:00",
@@ -165,6 +166,7 @@ def test_subscribe_without_link(mock_bot, dp, notifier, tmp_path):
             "не определена",
             "не определена",
             "",
+            str(CHANNEL_ID),
         ],
     ]
 
@@ -209,6 +211,7 @@ def test_unsubscribe_without_join(mock_bot, dp, notifier, tmp_path):
         "не определена",
         "не определена",
         "нет данных",
+        str(CHANNEL_ID),
     ]
 
 
@@ -484,11 +487,12 @@ def test_stats_by_links(mock_bot, dp, notifier):
     messages = sent_messages(mock_bot)
     assert len(messages) == 1
     assert messages[0][1] == (
-        "Статистика по ссылкам:\n"
-        "Акция (https://t.me/+a): подписалось 2, отписалось 1, осталось 1\n"
-        "Розыгрыш (https://t.me/+b): подписалось 1, отписалось 0, осталось 1\n"
-        "не определена: подписалось 1, отписалось 0, осталось 1\n"
-        "Отписок всего: 1"
+        "Статистика по каналам:\n"
+        f"{CHANNEL_ID}:\n"
+        "  Акция (https://t.me/+a): подписалось 2, отписалось 1, осталось 1\n"
+        "  Розыгрыш (https://t.me/+b): подписалось 1, отписалось 0, осталось 1\n"
+        "  не определена: подписалось 1, отписалось 0, осталось 1\n"
+        "  Отписок всего: 1"
     )
 
     mock_bot.session.reset_mock()
@@ -540,7 +544,12 @@ def test_newlink_owner(mock_bot, dp, notifier, tmp_path):
     assert len(messages) == 1
     assert "https://t.me/+newlink" in messages[0][1]
     assert bot_module.load_links(tmp_path / "log.csv") == [
-        {"name": "Акция", "url": "https://t.me/+newlink", "deleted": False}
+        {
+            "name": "Акция",
+            "url": "https://t.me/+newlink",
+            "channel_id": CHANNEL_ID,
+            "deleted": False,
+        }
     ]
 
 
@@ -745,10 +754,16 @@ def test_migrates_old_csv_with_backup(mock_bot, dp, notifier, tmp_path):
 
     rows = read_csv(csv_path)
     assert rows[0] == bot_module.CSV_HEADER
-    assert rows[1] == old_rows[1] + ["не определена", "не определена", ""]
-    assert rows[2] == old_rows[2] + ["не определена", "не определена", "нет данных"]
+    assert rows[1] == old_rows[1] + ["не определена", "не определена", "", str(CHANNEL_ID)]
+    assert rows[2] == old_rows[2] + [
+        "не определена",
+        "не определена",
+        "нет данных",
+        str(CHANNEL_ID),
+    ]
     assert rows[3][2] == "777" and rows[3][5] == "Акция"
     assert rows[3][7] == ""
+    assert rows[3][8] == str(CHANNEL_ID)
 
     bot_module.migrate_csv(csv_path)
     assert len(list(tmp_path.glob("log_backup_*.csv"))) == 1
@@ -791,9 +806,298 @@ def test_migrates_7col_csv_with_backup(mock_bot, dp, notifier, tmp_path):
 
     rows = read_csv(csv_path)
     assert rows[0] == bot_module.CSV_HEADER
-    assert rows[1] == old_rows[1] + [""]
-    assert rows[2] == old_rows[2] + ["нет данных"]
+    assert rows[1] == old_rows[1] + ["", str(CHANNEL_ID)]
+    assert rows[2] == old_rows[2] + ["нет данных", str(CHANNEL_ID)]
     assert rows[3][2] == "778" and rows[3][7] == ""
+    assert rows[3][8] == str(CHANNEL_ID)
+
+
+def test_migrates_8col_csv_with_backup(mock_bot, dp, notifier, tmp_path):
+    csv_path = tmp_path / "log.csv"
+    old_header = bot_module.CSV_HEADER_8
+    old_rows = [
+        old_header,
+        [
+            "15.12.2026 10:00:00",
+            "подписался",
+            "555",
+            "Иван Петров",
+            "'@ivan",
+            "Акция",
+            "https://t.me/+a",
+            "",
+        ],
+        [
+            "15.12.2026 10:05:00",
+            "отписался",
+            "555",
+            "Иван Петров",
+            "'@ivan",
+            "Акция",
+            "https://t.me/+a",
+            "0 дней 0 часов 5 минут",
+        ],
+    ]
+    with csv_path.open("w", newline="", encoding="utf-8-sig") as f:
+        csv.writer(f, delimiter=";").writerows(old_rows)
+    old_bytes = csv_path.read_bytes()
+
+    event = make_event(make_user(uid=779, username="new3"), joined=True)
+    run_flow(dp, mock_bot, notifier, [{"chat_member": event}])
+
+    backups = list(tmp_path.glob("log_backup_*.csv"))
+    assert len(backups) == 1
+    assert backups[0].read_bytes() == old_bytes
+
+    rows = read_csv(csv_path)
+    assert rows[0] == bot_module.CSV_HEADER
+    assert rows[1] == old_rows[1] + [str(CHANNEL_ID)]
+    assert rows[2] == old_rows[2] + [str(CHANNEL_ID)]
+    assert rows[3][2] == "779" and rows[3][7] == ""
+    assert rows[3][8] == str(CHANNEL_ID)
+
+
+def test_addchannel_and_channels_list(mock_bot, dp, notifier, tmp_path):
+    second_id = -1002222222222
+    mock_bot.get_chat = AsyncMock(
+        return_value=Chat(id=second_id, type="channel", title="Второй канал")
+    )
+    run_flow(
+        dp, mock_bot, notifier, [{"message": make_message(OWNER_ID, f"/addchannel {second_id}")}]
+    )
+    mock_bot.get_chat.assert_awaited_once_with(second_id)
+    messages = sent_messages(mock_bot)
+    assert len(messages) == 1
+    assert "Второй канал" in messages[0][1] and "добавлен" in messages[0][1]
+    assert bot_module.load_channels(tmp_path / "log.csv") == [
+        {"id": CHANNEL_ID, "title": ""},
+        {"id": second_id, "title": "Второй канал"},
+    ]
+
+    mock_bot.session.reset_mock()
+    run_flow(dp, mock_bot, notifier, [{"message": make_message(OWNER_ID, "/channels")}])
+    text = sent_messages(mock_bot)[0][1]
+    assert str(CHANNEL_ID) in text
+    assert str(second_id) in text and "Второй канал" in text
+
+
+def test_addchannel_validation(mock_bot, dp, notifier, tmp_path):
+    mock_bot.get_chat = AsyncMock()
+
+    run_flow(
+        dp,
+        mock_bot,
+        notifier,
+        [{"message": make_message(999, "/addchannel -1002222222222")}],
+    )
+    assert mock_bot.get_chat.await_count == 0
+    assert sent_methods(mock_bot) == []
+
+    run_flow(dp, mock_bot, notifier, [{"message": make_message(OWNER_ID, "/addchannel")}])
+    assert "Использование" in sent_messages(mock_bot)[0][1]
+
+    mock_bot.session.reset_mock()
+    run_flow(
+        dp, mock_bot, notifier, [{"message": make_message(OWNER_ID, "/addchannel abc")}]
+    )
+    assert "целое число" in sent_messages(mock_bot)[0][1]
+
+    mock_bot.session.reset_mock()
+    run_flow(
+        dp, mock_bot, notifier, [{"message": make_message(OWNER_ID, "/addchannel 12345")}]
+    )
+    assert "-100" in sent_messages(mock_bot)[0][1]
+
+    mock_bot.session.reset_mock()
+    run_flow(
+        dp,
+        mock_bot,
+        notifier,
+        [{"message": make_message(OWNER_ID, f"/addchannel {CHANNEL_ID}")}],
+    )
+    assert "уже добавлен" in sent_messages(mock_bot)[0][1]
+
+    mock_bot.session.reset_mock()
+    mock_bot.get_chat = AsyncMock(side_effect=RuntimeError("chat not found"))
+    run_flow(
+        dp,
+        mock_bot,
+        notifier,
+        [{"message": make_message(OWNER_ID, "/addchannel -1003333333333")}],
+    )
+    assert "Не удалось добавить канал" in sent_messages(mock_bot)[0][1]
+    assert [c["id"] for c in bot_module.load_channels(tmp_path / "log.csv")] == [CHANNEL_ID]
+
+
+def test_multi_channel_events_and_stats(mock_bot, dp, notifier, tmp_path):
+    second_id = -1002222222222
+    mock_bot.get_chat = AsyncMock(
+        return_value=Chat(id=second_id, type="channel", title="Второй канал")
+    )
+    run_flow(
+        dp, mock_bot, notifier, [{"message": make_message(OWNER_ID, f"/addchannel {second_id}")}]
+    )
+    mock_bot.session.reset_mock()
+
+    user1 = make_user(uid=811, username="u811")
+    user2 = make_user(uid=812, username="u812")
+    link_a = make_link("Акция", "https://t.me/+a")
+    link_b = make_link("Розыгрыш", "https://t.me/+b")
+    events = [
+        make_event(user1, True, chat_id=CHANNEL_ID, invite_link=link_a),
+        make_event(user2, True, chat_id=second_id, invite_link=link_b),
+        make_event(user1, False, chat_id=CHANNEL_ID, date=EVENT_DATE + timedelta(hours=2)),
+    ]
+    run_flow(dp, mock_bot, notifier, [{"chat_member": e} for e in events])
+
+    texts = [text for _, text in sent_messages(mock_bot)]
+    assert len(texts) == 3
+    assert "Ссылка: Акция" in texts[2]
+    assert "В канале: 0 дней 2 часа 0 минут" in texts[2]
+    assert "Всего отписок: 1" in texts[2]
+
+    rows = read_csv(tmp_path / "log.csv")
+    assert [r[8] for r in rows[1:]] == [str(CHANNEL_ID), str(second_id), str(CHANNEL_ID)]
+
+    mock_bot.session.reset_mock()
+    run_flow(dp, mock_bot, notifier, [{"message": make_message(OWNER_ID, "/stats")}])
+    text = sent_messages(mock_bot)[0][1]
+    assert text == (
+        "Статистика по каналам:\n"
+        f"{CHANNEL_ID}:\n"
+        "  Акция (https://t.me/+a): подписалось 1, отписалось 1, осталось 0\n"
+        "  Отписок всего: 1\n"
+        f"{second_id} (Второй канал):\n"
+        "  Розыгрыш (https://t.me/+b): подписалось 1, отписалось 0, осталось 1\n"
+        "  Отписок всего: 0"
+    )
+
+    mock_bot.session.reset_mock()
+    run_flow(
+        dp, mock_bot, notifier, [{"message": make_message(OWNER_ID, f"/stats {second_id}")}]
+    )
+    text = sent_messages(mock_bot)[0][1]
+    assert text == (
+        "Статистика по каналам:\n"
+        f"{second_id} (Второй канал):\n"
+        "  Розыгрыш (https://t.me/+b): подписалось 1, отписалось 0, осталось 1\n"
+        "  Отписок всего: 0"
+    )
+
+
+def test_leave_uses_join_from_same_channel(mock_bot, dp, notifier):
+    second_id = -1002222222222
+    mock_bot.get_chat = AsyncMock(
+        return_value=Chat(id=second_id, type="channel", title="Второй канал")
+    )
+    run_flow(
+        dp, mock_bot, notifier, [{"message": make_message(OWNER_ID, f"/addchannel {second_id}")}]
+    )
+    mock_bot.session.reset_mock()
+
+    user = make_user(uid=820, username="u820")
+    link_a = make_link("Первый", "https://t.me/+first")
+    link_b = make_link("Второй", "https://t.me/+second")
+    events = [
+        make_event(user, True, chat_id=CHANNEL_ID, invite_link=link_a),
+        make_event(
+            user,
+            True,
+            chat_id=second_id,
+            invite_link=link_b,
+            date=EVENT_DATE + timedelta(hours=1),
+        ),
+        make_event(
+            user,
+            False,
+            chat_id=CHANNEL_ID,
+            date=EVENT_DATE + timedelta(hours=3),
+        ),
+    ]
+    run_flow(dp, mock_bot, notifier, [{"chat_member": e} for e in events])
+
+    texts = [text for _, text in sent_messages(mock_bot)]
+    assert len(texts) == 3
+    assert "Ссылка: Первый" in texts[2]
+    assert "В канале: 0 дней 3 часа 0 минут" in texts[2]
+
+
+def test_newlink_and_deletelink_for_second_channel(mock_bot, dp, notifier, tmp_path):
+    second_id = -1002222222222
+    mock_bot.get_chat = AsyncMock(
+        return_value=Chat(id=second_id, type="channel", title="Второй канал")
+    )
+    run_flow(
+        dp, mock_bot, notifier, [{"message": make_message(OWNER_ID, f"/addchannel {second_id}")}]
+    )
+    mock_bot.session.reset_mock()
+
+    link = make_link("Промо", "https://t.me/+promo")
+    mock_bot.create_chat_invite_link = AsyncMock(return_value=link)
+    mock_bot.revoke_chat_invite_link = AsyncMock(return_value=link)
+    run_flow(
+        dp,
+        mock_bot,
+        notifier,
+        [{"message": make_message(OWNER_ID, f"/newlink {second_id} Промо")}],
+    )
+    mock_bot.create_chat_invite_link.assert_awaited_once_with(chat_id=second_id, name="Промо")
+    assert "в канале " + str(second_id) in sent_messages(mock_bot)[0][1]
+    assert bot_module.load_links(tmp_path / "log.csv")[0]["channel_id"] == second_id
+
+    mock_bot.session.reset_mock()
+    run_flow(
+        dp,
+        mock_bot,
+        notifier,
+        [{"message": make_message(OWNER_ID, f"/deletelink {second_id} Промо")}],
+    )
+    mock_bot.revoke_chat_invite_link.assert_awaited_once_with(
+        chat_id=second_id, invite_link="https://t.me/+promo"
+    )
+    assert "удалена" in sent_messages(mock_bot)[0][1]
+
+
+def test_deletelink_duplicate_name_requires_channel(mock_bot, dp, notifier, tmp_path):
+    second_id = -1002222222222
+    mock_bot.get_chat = AsyncMock(
+        return_value=Chat(id=second_id, type="channel", title="Второй канал")
+    )
+    run_flow(
+        dp, mock_bot, notifier, [{"message": make_message(OWNER_ID, f"/addchannel {second_id}")}]
+    )
+    mock_bot.session.reset_mock()
+
+    primary_link = make_link("Промо", "https://t.me/+promo1")
+    second_link = make_link("Промо", "https://t.me/+promo2")
+    mock_bot.create_chat_invite_link = AsyncMock(side_effect=[primary_link, second_link])
+    mock_bot.revoke_chat_invite_link = AsyncMock()
+    run_flow(
+        dp,
+        mock_bot,
+        notifier,
+        [
+            {"message": make_message(OWNER_ID, "/newlink Промо")},
+            {"message": make_message(OWNER_ID, f"/newlink {second_id} Промо")},
+        ],
+    )
+    mock_bot.session.reset_mock()
+    run_flow(
+        dp, mock_bot, notifier, [{"message": make_message(OWNER_ID, "/deletelink Промо")}]
+    )
+    assert "Найдено несколько ссылок" in sent_messages(mock_bot)[0][1]
+    assert mock_bot.revoke_chat_invite_link.await_count == 0
+
+    mock_bot.session.reset_mock()
+    run_flow(
+        dp,
+        mock_bot,
+        notifier,
+        [{"message": make_message(OWNER_ID, f"/deletelink {second_id} Промо")}],
+    )
+    mock_bot.revoke_chat_invite_link.assert_awaited_once_with(
+        chat_id=second_id, invite_link="https://t.me/+promo2"
+    )
 
 
 def test_start_only_for_owner(mock_bot, dp, notifier):
@@ -801,7 +1105,7 @@ def test_start_only_for_owner(mock_bot, dp, notifier):
     messages = sent_messages(mock_bot)
     assert len(messages) == 1
     assert "работает" in messages[0][1]
-    for command in ("/help", "/stats", "/newlink", "/deletelink", "/export"):
+    for command in ("/help", "/channels", "/addchannel", "/stats", "/newlink", "/deletelink", "/export"):
         assert command in messages[0][1]
 
     mock_bot.session.reset_mock()

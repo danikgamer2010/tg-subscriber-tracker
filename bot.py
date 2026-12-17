@@ -12,7 +12,7 @@ from pathlib import Path
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from aiogram import Bot, Dispatcher, F
+from aiogram import Bot, Dispatcher
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.exceptions import TelegramRetryAfter
 from aiogram.filters import (
@@ -35,7 +35,9 @@ CSV_HEADER = [
     "link_name",
     "link_url",
     "duration",
+    "channel_id",
 ]
+CSV_HEADER_8 = CSV_HEADER[:8]
 CSV_HEADER_7 = CSV_HEADER[:7]
 OLD_CSV_HEADER = CSV_HEADER[:5]
 JOINED = "подписался"
@@ -110,6 +112,64 @@ def csv_safe(value: str) -> str:
     return "'" + value if value.startswith(("=", "+", "-", "@")) else value
 
 
+def channels_path(csv_path: Path) -> Path:
+    return csv_path.with_name("channels.json")
+
+
+def load_channels(csv_path: Path) -> list[dict]:
+    path = channels_path(csv_path)
+    if not path.exists():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        logging.warning("Не удалось прочитать %s", path.name)
+        return []
+    if not isinstance(data, list):
+        return []
+    channels: list[dict] = []
+    for item in data:
+        raw_id = item.get("id") if isinstance(item, dict) else item
+        try:
+            channel_id = int(raw_id)
+        except (TypeError, ValueError):
+            continue
+        if channel_id in {ch["id"] for ch in channels}:
+            continue
+        title = str(item.get("title") or "") if isinstance(item, dict) else ""
+        channels.append({"id": channel_id, "title": title})
+    return channels
+
+
+def save_channels(csv_path: Path, channels: list[dict]) -> None:
+    path = channels_path(csv_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(channels, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def ensure_channel(csv_path: Path, channel_id: int, title: str = "") -> None:
+    channels = load_channels(csv_path)
+    for item in channels:
+        if item["id"] == channel_id:
+            if title and not item["title"]:
+                item["title"] = title
+                save_channels(csv_path, channels)
+            return
+    channels.append({"id": channel_id, "title": title})
+    save_channels(csv_path, channels)
+
+
+def primary_channel_id(csv_path: Path) -> int | None:
+    channels = load_channels(csv_path)
+    return channels[0]["id"] if channels else None
+
+
+def tracked_channel_ids(csv_path: Path) -> set[int]:
+    return {item["id"] for item in load_channels(csv_path)}
+
+
 def migrate_csv(path: Path) -> None:
     """Старый CSV без новых колонок: делает резервную копию и дополняет строки."""
     if not path.exists() or path.stat().st_size == 0:
@@ -120,9 +180,11 @@ def migrate_csv(path: Path) -> None:
         if header == CSV_HEADER:
             return
         rows = list(reader)
-    if header not in (CSV_HEADER_7, OLD_CSV_HEADER):
+    if header not in (CSV_HEADER_8, CSV_HEADER_7, OLD_CSV_HEADER):
         logging.warning("Неизвестный формат CSV в %s, оставляю без изменений", path.name)
         return
+    default_channel = primary_channel_id(path)
+    default_channel_str = str(default_channel) if default_channel is not None else ""
     backup = path.with_name(f"{path.stem}_backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv")
     shutil.copy2(path, backup)
     tmp = path.with_name(path.name + ".tmp")
@@ -133,8 +195,11 @@ def migrate_csv(path: Path) -> None:
             if header == OLD_CSV_HEADER:
                 row = row[:5] + [NO_LINK, NO_LINK]
             status = row[1] if len(row) > 1 else ""
-            duration = NO_DURATION if status == LEFT else ""
-            writer.writerow((row[:7] + [duration])[: len(CSV_HEADER)])
+            if header in (OLD_CSV_HEADER, CSV_HEADER_7):
+                row = (row[:7] + [NO_DURATION if status == LEFT else ""])[:8]
+            else:
+                row = row[:8]
+            writer.writerow(row + [default_channel_str])
     os.replace(tmp, path)
     logging.info("CSV %s перенесён в новый формат, резервная копия: %s", path.name, backup.name)
 
@@ -200,16 +265,26 @@ def save_row(path: Path, row: list[str]) -> bool:
         return False
 
 
-def count_status(path: Path, status: str) -> int:
-    """Считает строки со статусом в log.csv и pending.csv."""
-    return sum(1 for row in all_data_rows(path) if len(row) > 1 and row[1] == status)
+def count_status(path: Path, status: str, channel_id: int | None = None) -> int:
+    """Считает строки со статусом в log.csv и pending.csv (можно по одному каналу)."""
+    total = 0
+    for row in all_data_rows(path):
+        if len(row) > 1 and row[1] == status:
+            if channel_id is not None and not (len(row) > 8 and row[8] == str(channel_id)):
+                continue
+            total += 1
+    return total
 
 
-def find_last_join_row(path: Path, user_id: int) -> list[str] | None:
-    """Последняя запись о подписке пользователя."""
+def find_last_join_row(
+    path: Path, user_id: int, channel_id: int | None = None
+) -> list[str] | None:
+    """Последняя запись о подписке пользователя (можно по одному каналу)."""
     uid = str(user_id)
     for row in reversed(all_data_rows(path)):
         if len(row) > 2 and row[1] == JOINED and row[2] == uid:
+            if channel_id is not None and not (len(row) > 8 and row[8] == str(channel_id)):
+                continue
             return row
     return None
 
@@ -249,6 +324,7 @@ def load_links(csv_path: Path) -> list[dict]:
     path = links_path(csv_path)
     if not path.exists():
         return []
+    default_channel = primary_channel_id(csv_path) or 0
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -258,14 +334,20 @@ def load_links(csv_path: Path) -> list[dict]:
         return []
     links: list[dict] = []
     for item in data:
-        if isinstance(item, dict) and item.get("url"):
-            links.append(
-                {
-                    "name": str(item.get("name") or UNNAMED_LINK),
-                    "url": str(item["url"]),
-                    "deleted": bool(item.get("deleted", False)),
-                }
-            )
+        if not isinstance(item, dict) or not item.get("url"):
+            continue
+        try:
+            channel_id = int(item.get("channel_id", default_channel))
+        except (TypeError, ValueError):
+            channel_id = default_channel
+        links.append(
+            {
+                "name": str(item.get("name") or UNNAMED_LINK),
+                "url": str(item["url"]),
+                "channel_id": channel_id,
+                "deleted": bool(item.get("deleted", False)),
+            }
+        )
     return links
 
 
@@ -277,40 +359,71 @@ def save_links(csv_path: Path, links: list[dict]) -> None:
     os.replace(tmp, path)
 
 
-def register_link(csv_path: Path, name: str, url: str) -> None:
+def register_link(csv_path: Path, name: str, url: str, channel_id: int) -> None:
     links = load_links(csv_path)
-    links.append({"name": name, "url": url, "deleted": False})
+    links.append({"name": name, "url": url, "channel_id": channel_id, "deleted": False})
     save_links(csv_path, links)
 
 
-def find_link(csv_path: Path, query: str) -> dict | None:
-    # Сначала реестр ссылок, затем история из CSV (для ссылок, созданных до /newlink)
+def find_links(csv_path: Path, query: str, channel_id: int | None = None) -> list[dict]:
+    """Подходящие ссылки из реестра и истории CSV (новые раньше)."""
+    matches: list[dict] = []
+    seen: set[tuple[int, str]] = set()
     for item in reversed(load_links(csv_path)):
+        if channel_id is not None and item["channel_id"] != channel_id:
+            continue
         if item["url"] == query or item["name"] == query:
-            return item
-    history: list[tuple[str, str]] = []
-    for row in all_data_rows(csv_path):
+            key = (item["channel_id"], item["url"])
+            if key not in seen:
+                seen.add(key)
+                matches.append(item)
+    default_channel = primary_channel_id(csv_path) or 0
+    for row in reversed(all_data_rows(csv_path)):
         if len(row) > 6 and row[6] and row[6] != NO_LINK:
-            pair = (row[5] if len(row) > 5 and row[5] else UNNAMED_LINK, row[6])
-            if pair not in history:
-                history.append(pair)
-    for name, url in reversed(history):
-        if url == query or name == query:
-            return {"name": name, "url": url, "deleted": False}
-    if query.startswith(("https://t.me/", "http://t.me/", "https://telegram.me/")):
+            try:
+                row_channel = int(row[8]) if len(row) > 8 and row[8] else default_channel
+            except ValueError:
+                row_channel = default_channel
+            if channel_id is not None and row_channel != channel_id:
+                continue
+            name = row[5] if len(row) > 5 and row[5] else UNNAMED_LINK
+            url = row[6]
+            if url == query or name == query:
+                key = (row_channel, url)
+                if key not in seen:
+                    seen.add(key)
+                    matches.append(
+                        {
+                            "name": name,
+                            "url": url,
+                            "channel_id": row_channel,
+                            "deleted": False,
+                        }
+                    )
+    if not matches and query.startswith(
+        ("https://t.me/", "http://t.me/", "https://telegram.me/")
+    ):
         # Ссылка создана до появления реестра и ещё не попадала в CSV
-        return {"name": query, "url": query, "deleted": False}
-    return None
+        cid = channel_id if channel_id is not None else default_channel
+        matches.append({"name": query, "url": query, "channel_id": cid, "deleted": False})
+    return matches
 
 
-def mark_link_deleted(csv_path: Path, name: str, url: str) -> None:
+def mark_link_deleted(csv_path: Path, entry: dict) -> None:
     links = load_links(csv_path)
     for item in links:
-        if item["url"] == url:
+        if item["url"] == entry["url"] and item["channel_id"] == entry["channel_id"]:
             item["deleted"] = True
             break
     else:
-        links.append({"name": name, "url": url, "deleted": True})
+        links.append(
+            {
+                "name": entry["name"],
+                "url": entry["url"],
+                "channel_id": entry["channel_id"],
+                "deleted": True,
+            }
+        )
     save_links(csv_path, links)
 
 
@@ -338,8 +451,10 @@ def build_row(
         link_name,
         link_url,
         duration,
+        str(event.chat.id),
     ]
-    return [csv_safe(value) for value in row]
+    # channel_id не экранируем: это всегда отрицательное число, апостроф сломал бы сравнение
+    return [csv_safe(value) for value in row[:-1]] + [row[-1]]
 
 
 def build_notification(
@@ -358,39 +473,68 @@ def build_notification(
     )
 
 
-def build_stats(path: Path) -> str:
-    groups: dict[tuple[str, str], dict] = {}
-    all_left: set[str] = set()
+def build_stats(
+    path: Path, channels: list[dict] | None = None, only_channel: int | None = None
+) -> str:
+    groups: dict[tuple[int, str, str], dict] = {}
+    channel_left: dict[int, set[str]] = {}
+    default_channel = primary_channel_id(path) or 0
     for row in all_data_rows(path):
         if len(row) < 3 or row[1] not in (JOINED, LEFT):
+            continue
+        try:
+            cid = int(row[8]) if len(row) > 8 and row[8] else default_channel
+        except ValueError:
+            cid = default_channel
+        if only_channel is not None and cid != only_channel:
             continue
         uid = row[2]
         link_name = row[5] if len(row) > 5 and row[5] else NO_LINK
         link_url = row[6] if len(row) > 6 and row[6] else NO_LINK
         group = groups.setdefault(
-            (link_name, link_url), {"joined": set(), "left": set(), "last": {}}
+            (cid, link_name, link_url), {"joined": set(), "left": set(), "last": {}}
         )
         if row[1] == JOINED:
             group["joined"].add(uid)
         else:
             group["left"].add(uid)
-            all_left.add(uid)
+            channel_left.setdefault(cid, set()).add(uid)
         group["last"][uid] = row[1]
 
-    if not groups:
+    ordered: list[dict] = []
+    for item in channels if channels is not None else load_channels(path):
+        if only_channel is not None and item["id"] != only_channel:
+            continue
+        if item["id"] not in {c["id"] for c in ordered}:
+            ordered.append(item)
+    for cid in dict.fromkeys(key[0] for key in groups):
+        if cid not in {c["id"] for c in ordered}:
+            ordered.append({"id": cid, "title": ""})
+    if only_channel is not None and only_channel not in {c["id"] for c in ordered}:
+        ordered.append({"id": only_channel, "title": ""})
+
+    if not ordered and not groups:
         return "Данных пока нет."
 
-    lines = ["Статистика по ссылкам:"]
-    for (link_name, link_url), group in groups.items():
-        label = link_name
-        if link_url != NO_LINK and link_url != link_name:
-            label = f"{link_name} ({link_url})"
-        remained = sum(1 for status in group["last"].values() if status == JOINED)
-        lines.append(
-            f"{label}: подписалось {len(group['joined'])}, "
-            f"отписалось {len(group['left'])}, осталось {remained}"
-        )
-    lines.append(f"Отписок всего: {len(all_left)}")
+    lines = ["Статистика по каналам:"]
+    for channel in ordered:
+        cid = channel["id"]
+        title = channel.get("title") or ""
+        lines.append(f"{cid} ({title}):" if title else f"{cid}:")
+        channel_groups = [(key, value) for key, value in groups.items() if key[0] == cid]
+        if not channel_groups:
+            lines.append("  нет событий")
+            continue
+        for (_, link_name, link_url), group in channel_groups:
+            label = link_name
+            if link_url != NO_LINK and link_url != link_name:
+                label = f"{link_name} ({link_url})"
+            remained = sum(1 for status in group["last"].values() if status == JOINED)
+            lines.append(
+                f"  {label}: подписалось {len(group['joined'])}, "
+                f"отписалось {len(group['left'])}, осталось {remained}"
+            )
+        lines.append(f"  Отписок всего: {len(channel_left.get(cid, set()))}")
     return "\n".join(lines)
 
 
@@ -481,7 +625,9 @@ async def process_member_event(
         link_name, link_url = join_link(event)
         duration = ""
     else:
-        join_row = find_last_join_row(csv_path, event.new_chat_member.user.id)
+        join_row = find_last_join_row(
+            csv_path, event.new_chat_member.user.id, event.chat.id
+        )
         link_name, link_url = link_from_row(join_row)
         duration = format_time_in_channel(join_row, event.date)
 
@@ -503,7 +649,7 @@ async def process_member_event(
     if csv_error:
         text += "\n\nВнимание: не удалось записать событие в CSV."
     elif status == LEFT:
-        text += f"\nВсего отписок: {count_status(csv_path, LEFT)}"
+        text += f"\nВсего отписок: {count_status(csv_path, LEFT, event.chat.id)}"
     try:
         notifier.put(owner_id, text)
     except Exception as e:
@@ -514,32 +660,107 @@ HELP_TEXT = (
     "Команды:\n"
     "/start - проверка бота\n"
     "/help - список команд\n"
-    "/stats - статистика по ссылкам\n"
-    "/newlink <название> - создать пригласительную ссылку (до 32 символов)\n"
-    "/deletelink <название или URL> - удалить пригласительную ссылку\n"
+    "/channels - список отслеживаемых каналов\n"
+    "/addchannel <ID канала> - добавить канал\n"
+    "/stats [ID канала] - статистика по каналам и ссылкам\n"
+    "/newlink [ID канала] <название> - создать пригласительную ссылку (до 32 символов)\n"
+    "/deletelink [ID канала] <название или URL> - удалить пригласительную ссылку\n"
     "/export - прислать log.csv"
 )
+
+
+def parse_channel_arg(csv_path: Path, arg: str) -> tuple[int | None, str]:
+    """Если первый токен — известный ID канала, возвращает его и остаток строки."""
+    first, _, rest = arg.partition(" ")
+    if first.lstrip("-").isdigit() and int(first) in tracked_channel_ids(csv_path):
+        return int(first), rest.strip()
+    return None, arg
 
 
 def create_dispatcher(
     owner_id: int, channel_id: int, csv_path: Path, notifier: NotificationQueue
 ) -> Dispatcher:
     dp = Dispatcher()
+    try:
+        ensure_channel(csv_path, channel_id)
+    except OSError as e:
+        logging.error("Не удалось сохранить channels.json: %s", e)
 
     @dp.message(CommandStart())
     async def on_start(message: Message) -> None:
         if message.from_user and message.from_user.id == owner_id:
-            await message.answer("Бот работает и следит за каналом.\n\n" + HELP_TEXT)
+            await message.answer("Бот работает и следит за каналами.\n\n" + HELP_TEXT)
 
     @dp.message(Command("help"))
     async def on_help(message: Message) -> None:
         if message.from_user and message.from_user.id == owner_id:
             await message.answer(HELP_TEXT)
 
+    @dp.message(Command("channels"))
+    async def on_channels(message: Message) -> None:
+        if not (message.from_user and message.from_user.id == owner_id):
+            return
+        lines = ["Каналы:"]
+        for item in load_channels(csv_path):
+            title = f" - {item['title']}" if item.get("title") else ""
+            lines.append(f"{item['id']}{title}")
+        await message.answer("\n".join(lines))
+
+    @dp.message(Command("addchannel"))
+    async def on_addchannel(message: Message, bot: Bot) -> None:
+        if not (message.from_user and message.from_user.id == owner_id):
+            return
+        parts = (message.text or "").split(maxsplit=1)
+        arg = parts[1].strip() if len(parts) > 1 else ""
+        if not arg:
+            await message.answer("Использование: /addchannel <ID канала>")
+            return
+        try:
+            new_id = int(arg)
+        except ValueError:
+            await message.answer("ID канала — целое число, начинается с -100.")
+            return
+        if not str(new_id).startswith("-100"):
+            await message.answer("ID канала должен начинаться с -100.")
+            return
+        if new_id in tracked_channel_ids(csv_path):
+            await message.answer("Этот канал уже добавлен.")
+            return
+        try:
+            chat = await bot.get_chat(new_id)
+        except Exception as e:
+            logging.error("Не удалось получить канал %s: %s", new_id, e)
+            await message.answer(f"Не удалось добавить канал: {e}")
+            return
+        title = chat.title or ""
+        try:
+            ensure_channel(csv_path, new_id, title)
+        except OSError as e:
+            logging.error("Не удалось сохранить channels.json: %s", e)
+            await message.answer("Не удалось сохранить список каналов.")
+            return
+        await message.answer(
+            f'Канал "{title or new_id}" ({new_id}) добавлен. '
+            'Убедитесь, что бот — администратор канала с правом "Пригласительные ссылки".'
+        )
+
     @dp.message(Command("stats"))
     async def on_stats(message: Message) -> None:
-        if message.from_user and message.from_user.id == owner_id:
-            await message.answer(build_stats(csv_path))
+        if not (message.from_user and message.from_user.id == owner_id):
+            return
+        parts = (message.text or "").split(maxsplit=1)
+        arg = parts[1].strip() if len(parts) > 1 else ""
+        only_channel: int | None = None
+        if arg:
+            try:
+                only_channel = int(arg)
+            except ValueError:
+                await message.answer("Использование: /stats или /stats <ID канала>")
+                return
+            if only_channel not in tracked_channel_ids(csv_path):
+                await message.answer("Канал не найден. Список каналов: /channels")
+                return
+        await message.answer(build_stats(csv_path, load_channels(csv_path), only_channel))
 
     @dp.message(Command("export"))
     async def on_export(message: Message) -> None:
@@ -561,49 +782,65 @@ def create_dispatcher(
         if not (message.from_user and message.from_user.id == owner_id):
             return
         parts = (message.text or "").split(maxsplit=1)
-        name = parts[1].strip() if len(parts) > 1 else ""
+        arg = parts[1].strip() if len(parts) > 1 else ""
+        target, name = parse_channel_arg(csv_path, arg)
+        if target is None:
+            target = channel_id
         if not name:
-            await message.answer("Использование: /newlink <название>")
+            await message.answer("Использование: /newlink [ID канала] <название>")
             return
         if len(name) > 32:
             await message.answer("Название ссылки не должно быть длиннее 32 символов.")
             return
         try:
-            link = await bot.create_chat_invite_link(chat_id=channel_id, name=name)
+            link = await bot.create_chat_invite_link(chat_id=target, name=name)
         except Exception as e:
             logging.error("Не удалось создать пригласительную ссылку: %s", e)
             await message.answer(f"Не удалось создать ссылку: {e}")
             return
         try:
-            register_link(csv_path, name, link.invite_link)
+            register_link(csv_path, name, link.invite_link, target)
         except OSError as e:
             logging.error("Не удалось сохранить ссылку в links.json: %s", e)
-        await message.answer(f'Ссылка "{name}" создана: {link.invite_link}')
+        await message.answer(f'Ссылка "{name}" создана в канале {target}: {link.invite_link}')
 
     @dp.message(Command("deletelink"))
     async def on_deletelink(message: Message, bot: Bot) -> None:
         if not (message.from_user and message.from_user.id == owner_id):
             return
         parts = (message.text or "").split(maxsplit=1)
-        query = parts[1].strip() if len(parts) > 1 else ""
-        if not query:
-            await message.answer("Использование: /deletelink <название или URL>")
+        arg = parts[1].strip() if len(parts) > 1 else ""
+        if not arg:
+            await message.answer("Использование: /deletelink [ID канала] <название или URL>")
             return
-        entry = find_link(csv_path, query)
-        if entry is None:
+        target, query = parse_channel_arg(csv_path, arg)
+        if not query:
+            await message.answer("Использование: /deletelink [ID канала] <название или URL>")
+            return
+        matches = find_links(csv_path, query, target)
+        if not matches:
             await message.answer("Ссылка не найдена.")
             return
+        if len(matches) > 1:
+            await message.answer(
+                "Найдено несколько ссылок. Укажите канал: "
+                "/deletelink <ID канала> <название или URL>."
+            )
+            return
+        entry = matches[0]
         if entry["deleted"]:
             await message.answer(f'Ссылка "{entry["name"]}" уже удалена.')
             return
         try:
-            await bot.revoke_chat_invite_link(chat_id=channel_id, invite_link=entry["url"])
+            await bot.revoke_chat_invite_link(
+                chat_id=entry["channel_id"], invite_link=entry["url"]
+            )
         except Exception as e:
             logging.error("Не удалось удалить пригласительную ссылку: %s", e)
             await message.answer(f"Не удалось удалить ссылку: {e}")
             return
         try:
-            mark_link_deleted(csv_path, entry["name"], entry["url"])
+            mark_link_deleted(csv_path, entry)
         except OSError as e:
             logging.error("Не удалось сохранить links.json: %s", e)
             await message.answer("Ссылка отозвана в Telegram, но отметка об удалении не сохранилась.")
@@ -612,12 +849,16 @@ def create_dispatcher(
             f'Ссылка "{entry["name"]}" удалена, подписки и отписки по ней больше не фиксируются.'
         )
 
-    @dp.chat_member(ChatMemberUpdatedFilter(JOIN_TRANSITION), F.chat.id == channel_id)
+    @dp.chat_member(ChatMemberUpdatedFilter(JOIN_TRANSITION))
     async def on_join(event: ChatMemberUpdated) -> None:
+        if event.chat.id not in tracked_channel_ids(csv_path):
+            return
         await process_member_event(event, JOINED, owner_id, csv_path, notifier)
 
-    @dp.chat_member(ChatMemberUpdatedFilter(LEAVE_TRANSITION), F.chat.id == channel_id)
+    @dp.chat_member(ChatMemberUpdatedFilter(LEAVE_TRANSITION))
     async def on_leave(event: ChatMemberUpdated) -> None:
+        if event.chat.id not in tracked_channel_ids(csv_path):
+            return
         await process_member_event(event, LEFT, owner_id, csv_path, notifier)
 
     return dp
@@ -628,6 +869,7 @@ async def main() -> None:
     token, owner_id, channel_id, proxy = load_config()
     csv_path = get_csv_path()
     try:
+        ensure_channel(csv_path, channel_id)
         migrate_csv(csv_path)
         flush_pending(csv_path)
     except OSError as e:

@@ -1,8 +1,8 @@
 # Channel Subscriber Tracker Bot
 
-Telegram bot on aiogram 3 that tracks channel subscriptions and unsubscriptions,
-sends notifications to the owner, keeps a CSV log, attributes joins to invite
-links, and answers owner-only commands.
+Telegram bot on aiogram 3 that tracks subscriptions and unsubscriptions in one or
+several channels, sends notifications to the owner, keeps a CSV log, attributes joins
+to invite links, and answers owner-only commands.
 
 [Русская версия](README.md)
 
@@ -10,7 +10,8 @@ links, and answers owner-only commands.
 
 ## Features
 
-- `chat_member` updates via long polling: join and leave events for the configured channel.
+- `chat_member` updates via long polling: join and leave events for the configured channels.
+- Multi-channel support: add channels with `/addchannel`, list them with `/channels`, get per-channel stats with `/stats` or `/stats <channel_id>`.
 - Owner notifications with name, username, user ID, Moscow time, and invite link.
 - `log.csv` with UTF-8 BOM and `;` separator (opens correctly in Excel).
 - Invite link attribution: joins use `event.invite_link`, leaves reuse the last join record of the user.
@@ -99,26 +100,36 @@ Stop the bot with `Ctrl+C`.
 
 - `/start` — checks that the bot is running and shows the command list.
 - `/help` — command list.
-- `/stats` — per-link stats: unique users joined, left, and remained; plus total unsubscribes.
-- `/newlink <name>` — creates an invite link in the channel (name up to 32 characters) and returns it.
-- `/deletelink <name or URL>` — revokes an invite link in Telegram and marks it deleted in `links.json`. After that, joins and leaves via this link are no longer recorded: no CSV rows and no notifications. Existing `log.csv` rows and `/stats` history remain.
+- `/channels` — list of tracked channels.
+- `/addchannel <channel_id>` — add another channel (ID starts with `-100`). The bot verifies it via Telegram and saves it to `channels.json`. Add the bot as an administrator of the new channel with the Invite users via link permission.
+- `/stats [channel_id]` — per-channel and per-link stats: unique users joined, left, and remained, plus total unsubscribes per channel.
+- `/newlink [channel_id] <name>` — creates an invite link in the primary channel (without ID) or in the specified channel (name up to 32 characters).
+- `/deletelink [channel_id] <name or URL>` — revokes an invite link in Telegram and marks it deleted in `links.json`. After that, joins and leaves via this link are no longer recorded: no CSV rows and no notifications. Existing `log.csv` rows and `/stats` history remain. If the same name exists in several channels, specify the channel ID.
 - `/export` — sends `log.csv` as a document.
+
+### How to add a second channel
+
+1. Get the new channel ID (starts with `-100`) as described in step 4.
+2. Add the bot as an administrator of that channel with the Invite users via link permission.
+3. Send `/addchannel -100...` to the bot.
+4. Check the list with `/channels` and stats with `/stats`.
+5. Create links for the new channel with `/newlink -100... Name`. Without an ID links are created in the primary `CHANNEL_ID` channel.
 
 ## Data and storage
 
 - Notifications are sent through a persistent queue. If Telegram returns `TelegramRetryAfter`,
   the bot waits the requested time and retries. Failed notifications stay in `outbox.jsonl`
   and are sent after restart.
-- `log.csv` columns: `datetime;status;user_id;full_name;username;link_name;link_url;duration`.
+- `log.csv` columns: `datetime;status;user_id;full_name;username;link_name;link_url;duration;channel_id`.
 - On first start after upgrading from an older version, the bot backs up `log.csv` to
   `log_backup_YYYYMMDD_HHMMSS.csv` and pads old rows without losing data: missing link columns
   get `не определена`, old unsubscribe rows get `нет данных` in `duration`, join rows get an
-  empty `duration`.
+  empty `duration`, and `channel_id` gets the primary channel ID from `CHANNEL_ID`.
 - Values starting with `=`, `+`, `-`, `@` get a leading apostrophe so Excel treats them as text.
 - If `log.csv` is locked by Excel, new rows go to `pending.csv` and are merged on the next write
   or after restart.
-- Links created via `/newlink` are stored in `links.json` next to `log.csv`. If a link is missing
-  from the registry, `/deletelink` searches for it by name or URL in `log.csv`.
+- Links created via `/newlink` are stored in `links.json` next to `log.csv` with their channel ID. If a link is missing from the registry, `/deletelink` searches for it by name or URL in `log.csv`.
+- Tracked channels are stored in `channels.json` next to `log.csv`. The primary channel from `CHANNEL_ID` is added automatically on startup.
 
 ## Tests
 
@@ -132,7 +143,7 @@ Tests use mocks and never contact Telegram.
 
 FadeHost offers a free plan without a card: one bot 24/7, 256 MB RAM, 0.25 vCPU, 3 GB disk,
 1 GB traffic per day. Polling bots stay online; data in `/data` survives deploys and restarts
-(`log.csv`, `pending.csv`, `outbox.jsonl`, `links.json`).
+(`log.csv`, `pending.csv`, `outbox.jsonl`, `links.json`, `channels.json`).
 The free plan has no webhook support, which polling does not need.
 
 1. Push the repository to GitHub (public or private) or upload the code in the FadeHost panel.
