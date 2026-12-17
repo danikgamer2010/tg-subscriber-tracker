@@ -34,12 +34,15 @@ CSV_HEADER = [
     "username",
     "link_name",
     "link_url",
+    "duration",
 ]
+CSV_HEADER_7 = CSV_HEADER[:7]
 OLD_CSV_HEADER = CSV_HEADER[:5]
 JOINED = "подписался"
 LEFT = "отписался"
 NO_LINK = "не определена"
 UNNAMED_LINK = "без названия"
+NO_DURATION = "нет данных"
 
 
 def load_config() -> tuple[str, int, int, str | None]:
@@ -108,7 +111,7 @@ def csv_safe(value: str) -> str:
 
 
 def migrate_csv(path: Path) -> None:
-    """Старый CSV без колонок ссылок: делает резервную копию и дополняет строки."""
+    """Старый CSV без новых колонок: делает резервную копию и дополняет строки."""
     if not path.exists() or path.stat().st_size == 0:
         return
     with path.open(newline="", encoding="utf-8-sig") as f:
@@ -117,7 +120,7 @@ def migrate_csv(path: Path) -> None:
         if header == CSV_HEADER:
             return
         rows = list(reader)
-    if header != OLD_CSV_HEADER:
+    if header not in (CSV_HEADER_7, OLD_CSV_HEADER):
         logging.warning("Неизвестный формат CSV в %s, оставляю без изменений", path.name)
         return
     backup = path.with_name(f"{path.stem}_backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}.csv")
@@ -127,7 +130,11 @@ def migrate_csv(path: Path) -> None:
         writer = csv.writer(f, delimiter=";")
         writer.writerow(CSV_HEADER)
         for row in rows:
-            writer.writerow(row[:5] + [NO_LINK, NO_LINK])
+            if header == OLD_CSV_HEADER:
+                row = row[:5] + [NO_LINK, NO_LINK]
+            status = row[1] if len(row) > 1 else ""
+            duration = NO_DURATION if status == LEFT else ""
+            writer.writerow((row[:7] + [duration])[: len(CSV_HEADER)])
     os.replace(tmp, path)
     logging.info("CSV %s перенесён в новый формат, резервная копия: %s", path.name, backup.name)
 
@@ -314,7 +321,11 @@ def is_deleted_link(csv_path: Path, link_url: str) -> bool:
 
 
 def build_row(
-    event: ChatMemberUpdated, status: str, link_name: str, link_url: str
+    event: ChatMemberUpdated,
+    status: str,
+    link_name: str,
+    link_url: str,
+    duration: str,
 ) -> list[str]:
     # Данные о человеке берём из new_chat_member: from_user может быть администратором
     user = event.new_chat_member.user
@@ -326,6 +337,7 @@ def build_row(
         f"@{user.username}" if user.username else "нет",
         link_name,
         link_url,
+        duration,
     ]
     return [csv_safe(value) for value in row]
 
@@ -467,9 +479,11 @@ async def process_member_event(
     if status == JOINED:
         join_row = None
         link_name, link_url = join_link(event)
+        duration = ""
     else:
         join_row = find_last_join_row(csv_path, event.new_chat_member.user.id)
         link_name, link_url = link_from_row(join_row)
+        duration = format_time_in_channel(join_row, event.date)
 
     # По удалённой ссылке события больше не фиксируем
     if is_deleted_link(csv_path, link_url):
@@ -478,14 +492,14 @@ async def process_member_event(
     # Сначала CSV, потом уведомление
     csv_error = False
     try:
-        save_row(csv_path, build_row(event, status, link_name, link_url))
+        save_row(csv_path, build_row(event, status, link_name, link_url, duration))
     except OSError as e:
         csv_error = True
         logging.error("Не удалось сохранить событие в CSV: %s", e)
 
     text = build_notification(event, status, link_name, link_url)
     if status == LEFT:
-        text += f"\nВ канале: {format_time_in_channel(join_row, event.date)}"
+        text += f"\nВ канале: {duration}"
     if csv_error:
         text += "\n\nВнимание: не удалось записать событие в CSV."
     elif status == LEFT:

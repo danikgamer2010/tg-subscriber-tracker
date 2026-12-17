@@ -17,6 +17,7 @@ links, and answers owner-only commands.
 - Unsubscribe counter in leave notifications and per-link stats in `/stats`.
 - Unsubscribe notifications show how long the user stayed in the channel in days, hours,
   and minutes (calculated from the last join record; `нет данных` if there is no join record).
+  The value is saved in the `duration` column of `log.csv` (empty for join rows).
 - `/newlink <name>` creates an invite link via `create_chat_invite_link`.
 - `/export` sends `log.csv` as a Telegram document.
 - Persistent notification queue (`outbox.jsonl`) with `TelegramRetryAfter` handling.
@@ -108,9 +109,11 @@ Stop the bot with `Ctrl+C`.
 - Notifications are sent through a persistent queue. If Telegram returns `TelegramRetryAfter`,
   the bot waits the requested time and retries. Failed notifications stay in `outbox.jsonl`
   and are sent after restart.
-- `log.csv` columns: `datetime;status;user_id;full_name;username;link_name;link_url`.
-- On first start after upgrading from the old version, the bot backs up `log.csv` to
-  `log_backup_YYYYMMDD_HHMMSS.csv` and pads old rows with `не определена` without losing data.
+- `log.csv` columns: `datetime;status;user_id;full_name;username;link_name;link_url;duration`.
+- On first start after upgrading from an older version, the bot backs up `log.csv` to
+  `log_backup_YYYYMMDD_HHMMSS.csv` and pads old rows without losing data: missing link columns
+  get `не определена`, old unsubscribe rows get `нет данных` in `duration`, join rows get an
+  empty `duration`.
 - Values starting with `=`, `+`, `-`, `@` get a leading apostrophe so Excel treats them as text.
 - If `log.csv` is locked by Excel, new rows go to `pending.csv` and are merged on the next write
   or after restart.

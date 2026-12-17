@@ -146,7 +146,16 @@ def test_subscribe_without_link(mock_bot, dp, notifier, tmp_path):
     assert "URL ссылки: не определена" in text
 
     assert read_csv(tmp_path / "log.csv") == [
-        ["datetime", "status", "user_id", "full_name", "username", "link_name", "link_url"],
+        [
+            "datetime",
+            "status",
+            "user_id",
+            "full_name",
+            "username",
+            "link_name",
+            "link_url",
+            "duration",
+        ],
         [
             "16.12.2026 15:00:00",
             "подписался",
@@ -155,6 +164,7 @@ def test_subscribe_without_link(mock_bot, dp, notifier, tmp_path):
             "'@ivan",
             "не определена",
             "не определена",
+            "",
         ],
     ]
 
@@ -169,7 +179,8 @@ def test_subscribe_with_link(mock_bot, dp, notifier, tmp_path):
     assert "URL ссылки: https://t.me/+akciya" in text
 
     rows = read_csv(tmp_path / "log.csv")
-    assert rows[1][5:] == ["Акция", "https://t.me/+akciya"]
+    assert rows[1][5:7] == ["Акция", "https://t.me/+akciya"]
+    assert rows[1][7] == ""
 
 
 def test_unsubscribe_without_join(mock_bot, dp, notifier, tmp_path):
@@ -197,10 +208,11 @@ def test_unsubscribe_without_join(mock_bot, dp, notifier, tmp_path):
         "'@maria",
         "не определена",
         "не определена",
+        "нет данных",
     ]
 
 
-def test_unsubscribe_shows_time_in_channel(mock_bot, dp, notifier):
+def test_unsubscribe_shows_time_in_channel(mock_bot, dp, notifier, tmp_path):
     user = make_user(uid=555, username="ivan")
     joined_at = EVENT_DATE
     left_at = EVENT_DATE + timedelta(days=2, hours=5, minutes=17)
@@ -214,6 +226,10 @@ def test_unsubscribe_shows_time_in_channel(mock_bot, dp, notifier):
     assert len(texts) == 2
     assert "В канале:" not in texts[0]
     assert "В канале: 2 дня 5 часов 17 минут" in texts[1]
+
+    rows = read_csv(tmp_path / "log.csv")
+    assert rows[1][7] == ""
+    assert rows[2][7] == "2 дня 5 часов 17 минут"
 
 
 @pytest.mark.parametrize(
@@ -558,7 +574,7 @@ def test_deletelink_stops_tracking(mock_bot, dp, notifier, tmp_path):
         await drain()
         assert len(sent_messages(mock_bot)) == 1
         rows = read_csv(tmp_path / "log.csv")
-        assert rows[1][5:] == ["Акция", "https://t.me/+del"]
+        assert rows[1][5:7] == ["Акция", "https://t.me/+del"]
         mock_bot.session.reset_mock()
 
         await dp.feed_update(
@@ -729,12 +745,55 @@ def test_migrates_old_csv_with_backup(mock_bot, dp, notifier, tmp_path):
 
     rows = read_csv(csv_path)
     assert rows[0] == bot_module.CSV_HEADER
-    assert rows[1] == old_rows[1] + ["не определена", "не определена"]
-    assert rows[2] == old_rows[2] + ["не определена", "не определена"]
+    assert rows[1] == old_rows[1] + ["не определена", "не определена", ""]
+    assert rows[2] == old_rows[2] + ["не определена", "не определена", "нет данных"]
     assert rows[3][2] == "777" and rows[3][5] == "Акция"
+    assert rows[3][7] == ""
 
     bot_module.migrate_csv(csv_path)
     assert len(list(tmp_path.glob("log_backup_*.csv"))) == 1
+
+
+def test_migrates_7col_csv_with_backup(mock_bot, dp, notifier, tmp_path):
+    csv_path = tmp_path / "log.csv"
+    old_header = bot_module.CSV_HEADER_7
+    old_rows = [
+        old_header,
+        [
+            "15.12.2026 10:00:00",
+            "подписался",
+            "555",
+            "Иван Петров",
+            "'@ivan",
+            "Акция",
+            "https://t.me/+a",
+        ],
+        [
+            "15.12.2026 10:05:00",
+            "отписался",
+            "555",
+            "Иван Петров",
+            "'@ivan",
+            "Акция",
+            "https://t.me/+a",
+        ],
+    ]
+    with csv_path.open("w", newline="", encoding="utf-8-sig") as f:
+        csv.writer(f, delimiter=";").writerows(old_rows)
+    old_bytes = csv_path.read_bytes()
+
+    event = make_event(make_user(uid=778, username="new2"), joined=True)
+    run_flow(dp, mock_bot, notifier, [{"chat_member": event}])
+
+    backups = list(tmp_path.glob("log_backup_*.csv"))
+    assert len(backups) == 1
+    assert backups[0].read_bytes() == old_bytes
+
+    rows = read_csv(csv_path)
+    assert rows[0] == bot_module.CSV_HEADER
+    assert rows[1] == old_rows[1] + [""]
+    assert rows[2] == old_rows[2] + ["нет данных"]
+    assert rows[3][2] == "778" and rows[3][7] == ""
 
 
 def test_start_only_for_owner(mock_bot, dp, notifier):
@@ -765,7 +824,16 @@ def test_count_status_reads_log_and_pending(tmp_path):
     bot_module.write_rows(
         csv_path,
         [
-            ["16.12.2026 15:00:00", "подписался", "1", "А", "@a", "Акция", "https://t.me/+a"],
+            [
+                "16.12.2026 15:00:00",
+                "подписался",
+                "1",
+                "А",
+                "@a",
+                "Акция",
+                "https://t.me/+a",
+                "",
+            ],
             [
                 "16.12.2026 15:01:00",
                 "отписался",
@@ -774,12 +842,24 @@ def test_count_status_reads_log_and_pending(tmp_path):
                 "'@a",
                 "Акция",
                 "https://t.me/+a",
+                "0 дней 0 часов 1 минута",
             ],
         ],
     )
     bot_module.write_rows(
         bot_module.pending_path(csv_path),
-        [["16.12.2026 15:02:00", "отписался", "2", "Б", "@b", "не определена", "не определена"]],
+        [
+            [
+                "16.12.2026 15:02:00",
+                "отписался",
+                "2",
+                "Б",
+                "@b",
+                "не определена",
+                "не определена",
+                "нет данных",
+            ]
+        ],
     )
 
     assert bot_module.count_status(csv_path, bot_module.LEFT) == 2
