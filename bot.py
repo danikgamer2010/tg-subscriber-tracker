@@ -83,6 +83,25 @@ def format_time(dt: datetime) -> str:
     return dt.astimezone(MSK).strftime("%d.%m.%Y %H:%M:%S")
 
 
+def plural(number: int, one: str, few: str, many: str) -> str:
+    if number % 10 == 1 and number % 100 != 11:
+        return one
+    if 2 <= number % 10 <= 4 and not 12 <= number % 100 <= 14:
+        return few
+    return many
+
+
+def format_duration(seconds: int) -> str:
+    minutes = max(0, seconds) // 60
+    days, rest = divmod(minutes, 24 * 60)
+    hours, mins = divmod(rest, 60)
+    return (
+        f"{days} {plural(days, 'день', 'дня', 'дней')} "
+        f"{hours} {plural(hours, 'час', 'часа', 'часов')} "
+        f"{mins} {plural(mins, 'минута', 'минуты', 'минут')}"
+    )
+
+
 def csv_safe(value: str) -> str:
     # Excel воспринимает такие значения как формулы
     return "'" + value if value.startswith(("=", "+", "-", "@")) else value
@@ -179,15 +198,33 @@ def count_status(path: Path, status: str) -> int:
     return sum(1 for row in all_data_rows(path) if len(row) > 1 and row[1] == status)
 
 
-def find_last_join(path: Path, user_id: int) -> tuple[str, str]:
-    """Ссылка из последней записи о подписке пользователя."""
+def find_last_join_row(path: Path, user_id: int) -> list[str] | None:
+    """Последняя запись о подписке пользователя."""
     uid = str(user_id)
     for row in reversed(all_data_rows(path)):
         if len(row) > 2 and row[1] == JOINED and row[2] == uid:
-            link_name = row[5] if len(row) > 5 and row[5] else NO_LINK
-            link_url = row[6] if len(row) > 6 and row[6] else NO_LINK
-            return link_name, link_url
-    return NO_LINK, NO_LINK
+            return row
+    return None
+
+
+def link_from_row(row: list[str] | None) -> tuple[str, str]:
+    if row is None:
+        return NO_LINK, NO_LINK
+    link_name = row[5] if len(row) > 5 and row[5] else NO_LINK
+    link_url = row[6] if len(row) > 6 and row[6] else NO_LINK
+    return link_name, link_url
+
+
+def format_time_in_channel(join_row: list[str] | None, leave_dt: datetime) -> str:
+    """Сколько времени пользователь пробыл в канале: дни, часы, минуты."""
+    if join_row is None:
+        return "нет данных"
+    try:
+        joined_at = datetime.strptime(join_row[0], "%d.%m.%Y %H:%M:%S").replace(tzinfo=MSK)
+    except (ValueError, IndexError):
+        return "нет данных"
+    seconds = int((leave_dt.astimezone(MSK) - joined_at).total_seconds())
+    return format_duration(seconds)
 
 
 def join_link(event: ChatMemberUpdated) -> tuple[str, str]:
@@ -428,9 +465,11 @@ async def process_member_event(
     notifier: NotificationQueue,
 ) -> None:
     if status == JOINED:
+        join_row = None
         link_name, link_url = join_link(event)
     else:
-        link_name, link_url = find_last_join(csv_path, event.new_chat_member.user.id)
+        join_row = find_last_join_row(csv_path, event.new_chat_member.user.id)
+        link_name, link_url = link_from_row(join_row)
 
     # По удалённой ссылке события больше не фиксируем
     if is_deleted_link(csv_path, link_url):
@@ -445,6 +484,8 @@ async def process_member_event(
         logging.error("Не удалось сохранить событие в CSV: %s", e)
 
     text = build_notification(event, status, link_name, link_url)
+    if status == LEFT:
+        text += f"\nВ канале: {format_time_in_channel(join_row, event.date)}"
     if csv_error:
         text += "\n\nВнимание: не удалось записать событие в CSV."
     elif status == LEFT:

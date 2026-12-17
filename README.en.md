@@ -15,6 +15,8 @@ links, and answers owner-only commands.
 - `log.csv` with UTF-8 BOM and `;` separator (opens correctly in Excel).
 - Invite link attribution: joins use `event.invite_link`, leaves reuse the last join record of the user.
 - Unsubscribe counter in leave notifications and per-link stats in `/stats`.
+- Unsubscribe notifications show how long the user stayed in the channel in days, hours,
+  and minutes (calculated from the last join record; `нет данных` if there is no join record).
 - `/newlink <name>` creates an invite link via `create_chat_invite_link`.
 - `/export` sends `log.csv` as a Telegram document.
 - Persistent notification queue (`outbox.jsonl`) with `TelegramRetryAfter` handling.

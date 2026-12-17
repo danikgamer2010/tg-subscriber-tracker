@@ -4,7 +4,7 @@ import asyncio
 import csv
 import sys
 from contextlib import suppress
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -52,11 +52,12 @@ def make_event(
     joined: bool,
     chat_id: int = CHANNEL_ID,
     invite_link: ChatInviteLink | None = None,
+    date: datetime = EVENT_DATE,
 ) -> ChatMemberUpdated:
     return ChatMemberUpdated(
         chat=Chat(id=chat_id, type="channel", title="Тестовый канал"),
         from_user=ADMIN,
-        date=EVENT_DATE,
+        date=date,
         old_chat_member=ChatMemberLeft(user=user) if joined else ChatMemberMember(user=user),
         new_chat_member=ChatMemberMember(user=user) if joined else ChatMemberLeft(user=user),
         invite_link=invite_link,
@@ -185,6 +186,7 @@ def test_unsubscribe_without_join(mock_bot, dp, notifier, tmp_path):
     assert "Администратор" not in text
     assert "Всего отписок: 1" in text
     assert "Ссылка: не определена" in text
+    assert "В канале: нет данных" in text
 
     rows = read_csv(tmp_path / "log.csv")
     assert rows[1] == [
@@ -196,6 +198,51 @@ def test_unsubscribe_without_join(mock_bot, dp, notifier, tmp_path):
         "не определена",
         "не определена",
     ]
+
+
+def test_unsubscribe_shows_time_in_channel(mock_bot, dp, notifier):
+    user = make_user(uid=555, username="ivan")
+    joined_at = EVENT_DATE
+    left_at = EVENT_DATE + timedelta(days=2, hours=5, minutes=17)
+    events = [
+        make_event(user, True, date=joined_at),
+        make_event(user, False, date=left_at),
+    ]
+    run_flow(dp, mock_bot, notifier, [{"chat_member": e} for e in events])
+
+    texts = [text for _, text in sent_messages(mock_bot)]
+    assert len(texts) == 2
+    assert "В канале:" not in texts[0]
+    assert "В канале: 2 дня 5 часов 17 минут" in texts[1]
+
+
+@pytest.mark.parametrize(
+    ("seconds", "expected"),
+    [
+        (0, "0 дней 0 часов 0 минут"),
+        (60, "0 дней 0 часов 1 минута"),
+        (61 * 60, "0 дней 1 час 1 минута"),
+        (2 * 86400 + 5 * 3600 + 17 * 60, "2 дня 5 часов 17 минут"),
+        (11 * 3600, "0 дней 11 часов 0 минут"),
+        (21 * 3600, "0 дней 21 час 0 минут"),
+    ],
+)
+def test_format_duration(seconds, expected):
+    assert bot_module.format_duration(seconds) == expected
+
+
+def test_unsubscribe_uses_last_join_for_duration(mock_bot, dp, notifier):
+    user = make_user(uid=556, username="ivan2")
+    events = [
+        make_event(user, True, date=EVENT_DATE),
+        make_event(user, False, date=EVENT_DATE + timedelta(hours=1)),
+        make_event(user, True, date=EVENT_DATE + timedelta(days=1)),
+        make_event(user, False, date=EVENT_DATE + timedelta(days=3, hours=2, minutes=30)),
+    ]
+    run_flow(dp, mock_bot, notifier, [{"chat_member": e} for e in events])
+
+    texts = [text for _, text in sent_messages(mock_bot)]
+    assert "В канале: 2 дня 2 часа 30 минут" in texts[3]
 
 
 def test_unsubscribe_uses_link_from_last_join(mock_bot, dp, notifier, tmp_path):
