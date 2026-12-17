@@ -609,6 +609,22 @@ def test_deletelink_by_url_from_csv_history(mock_bot, dp, notifier, tmp_path):
     assert mock_bot.revoke_chat_invite_link.await_count == 1
 
 
+def test_deletelink_unknown_url_calls_revoke(mock_bot, dp, notifier, tmp_path):
+    link = make_link("x", "https://t.me/+unknown")
+    mock_bot.revoke_chat_invite_link = AsyncMock(return_value=link)
+    run_flow(
+        dp,
+        mock_bot,
+        notifier,
+        [{"message": make_message(OWNER_ID, "/deletelink https://t.me/+unknown")}],
+    )
+    mock_bot.revoke_chat_invite_link.assert_awaited_once_with(
+        chat_id=CHANNEL_ID, invite_link="https://t.me/+unknown"
+    )
+    assert "удалена" in sent_messages(mock_bot)[0][1]
+    assert bot_module.is_deleted_link(tmp_path / "log.csv", "https://t.me/+unknown")
+
+
 def test_deletelink_revoke_error_keeps_link_active(mock_bot, dp, notifier, tmp_path):
     link = make_link("Акция", "https://t.me/+err")
     mock_bot.create_chat_invite_link = AsyncMock(return_value=link)

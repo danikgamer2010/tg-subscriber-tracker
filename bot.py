@@ -253,6 +253,9 @@ def find_link(csv_path: Path, query: str) -> dict | None:
     for name, url in reversed(history):
         if url == query or name == query:
             return {"name": name, "url": url, "deleted": False}
+    if query.startswith(("https://t.me/", "http://t.me/", "https://telegram.me/")):
+        # Ссылка создана до появления реестра и ещё не попадала в CSV
+        return {"name": query, "url": query, "deleted": False}
     return None
 
 
