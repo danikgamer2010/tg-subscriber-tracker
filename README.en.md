@@ -106,6 +106,7 @@ Stop the bot with `Ctrl+C`.
 - `/newlink [channel_id] <name>` — creates an invite link in the primary channel (without ID) or in the specified channel (name up to 32 characters).
 - `/deletelink [channel_id] <name or URL>` — revokes an invite link in Telegram and marks it deleted in `links.json`. After that, joins and leaves via this link are no longer recorded: no CSV rows and no notifications. Existing `log.csv` rows and `/stats` history remain. If the same name exists in several channels, specify the channel ID.
 - `/export` — sends `log.csv` as a document.
+- Send `@username` (or a numeric user ID) to the bot in a private chat — it replies with the user's history: when they joined and left, in which channel, via which link, and how long they stayed. Username matching is case-insensitive.
 
 ### How to add a second channel
 

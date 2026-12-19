@@ -64,11 +64,11 @@ def make_event(
     )
 
 
-def make_message(uid: int, text: str = "/start") -> Message:
+def make_message(uid: int, text: str = "/start", chat_type: str = "private") -> Message:
     return Message(
         message_id=1,
         date=EVENT_DATE,
-        chat=Chat(id=uid, type="private"),
+        chat=Chat(id=uid, type=chat_type),
         from_user=User(id=uid, is_bot=False, first_name="Пользователь"),
         text=text,
     )
@@ -1098,6 +1098,77 @@ def test_deletelink_duplicate_name_requires_channel(mock_bot, dp, notifier, tmp_
     mock_bot.revoke_chat_invite_link.assert_awaited_once_with(
         chat_id=second_id, invite_link="https://t.me/+promo2"
     )
+
+
+def test_user_lookup_by_username_and_id(mock_bot, dp, notifier):
+    second_id = -1002222222222
+    mock_bot.get_chat = AsyncMock(
+        return_value=Chat(id=second_id, type="channel", title="Второй канал")
+    )
+    run_flow(
+        dp, mock_bot, notifier, [{"message": make_message(OWNER_ID, f"/addchannel {second_id}")}]
+    )
+    mock_bot.session.reset_mock()
+
+    user = make_user(uid=950, username="LookupUser")
+    link_a = make_link("Акция", "https://t.me/+a")
+    link_b = make_link("Промо", "https://t.me/+b")
+    events = [
+        make_event(user, True, chat_id=CHANNEL_ID, invite_link=link_a),
+        make_event(
+            user,
+            True,
+            chat_id=second_id,
+            invite_link=link_b,
+            date=EVENT_DATE + timedelta(hours=1),
+        ),
+        make_event(
+            user,
+            False,
+            chat_id=CHANNEL_ID,
+            date=EVENT_DATE + timedelta(hours=2),
+        ),
+    ]
+    run_flow(dp, mock_bot, notifier, [{"chat_member": e} for e in events])
+    mock_bot.session.reset_mock()
+
+    run_flow(dp, mock_bot, notifier, [{"message": make_message(OWNER_ID, "@lookupuser")}])
+    expected = (
+        "Пользователь: Иван Петров, @LookupUser, ID 950.\n"
+        "События:\n"
+        f"- 16.12.2026 15:00:00 — подписался, канал {CHANNEL_ID}, ссылка: Акция\n"
+        f"- 16.12.2026 16:00:00 — подписался, канал {second_id} (Второй канал), ссылка: Промо\n"
+        f"- 16.12.2026 17:00:00 — отписался, канал {CHANNEL_ID}, ссылка: Акция, "
+        "в канале: 0 дней 2 часа 0 минут"
+    )
+    messages = sent_messages(mock_bot)
+    assert len(messages) == 1
+    assert messages[0][1] == expected
+
+    mock_bot.session.reset_mock()
+    run_flow(dp, mock_bot, notifier, [{"message": make_message(OWNER_ID, "LOOKUPUSER")}])
+    assert sent_messages(mock_bot)[0][1] == expected
+
+    mock_bot.session.reset_mock()
+    run_flow(dp, mock_bot, notifier, [{"message": make_message(OWNER_ID, "950")}])
+    assert sent_messages(mock_bot)[0][1] == expected
+
+    mock_bot.session.reset_mock()
+    run_flow(dp, mock_bot, notifier, [{"message": make_message(OWNER_ID, "@nobodyhere")}])
+    assert "не найдено" in sent_messages(mock_bot)[0][1]
+
+
+def test_user_lookup_access_and_filters(mock_bot, dp, notifier):
+    mock_bot.session.reset_mock()
+    run_flow(dp, mock_bot, notifier, [{"message": make_message(999, "@ivan")}])
+    run_flow(dp, mock_bot, notifier, [{"message": make_message(OWNER_ID, "привет")}])
+    run_flow(
+        dp,
+        mock_bot,
+        notifier,
+        [{"message": make_message(OWNER_ID, "@ivan", chat_type="channel")}],
+    )
+    assert sent_methods(mock_bot) == []
 
 
 def test_start_only_for_owner(mock_bot, dp, notifier):

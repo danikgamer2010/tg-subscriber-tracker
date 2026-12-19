@@ -5,6 +5,7 @@ import csv
 import json
 import logging
 import os
+import re
 import shutil
 from contextlib import suppress
 from datetime import datetime
@@ -12,7 +13,7 @@ from pathlib import Path
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from aiogram import Bot, Dispatcher
+from aiogram import Bot, Dispatcher, F
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.exceptions import TelegramRetryAfter
 from aiogram.filters import (
@@ -538,6 +539,53 @@ def build_stats(
     return "\n".join(lines)
 
 
+USERNAME_RE = re.compile(r"@?[A-Za-z0-9_]{3,32}")
+
+
+def build_user_history(csv_path: Path, query: str) -> str:
+    """История подписок и отписок пользователя по юзернейму или ID."""
+    q = query.strip()
+    by_id = q.isdigit()
+    username = q.lstrip("@").lower()
+    rows: list[list[str]] = []
+    for row in all_data_rows(csv_path):
+        if len(row) < 5 or row[1] not in (JOINED, LEFT):
+            continue
+        stored_username = row[4].lstrip("'").lower()
+        matched = row[2] == q if by_id else stored_username == "@" + username
+        if matched:
+            rows.append(row)
+
+    if not rows:
+        return f"Записей о {q} не найдено."
+
+    titles = {item["id"]: item.get("title") or "" for item in load_channels(csv_path)}
+    latest = rows[-1]
+    username_cell = latest[4].lstrip("'")
+    lines = [
+        f"Пользователь: {latest[3]}, {username_cell}, ID {latest[2]}.",
+        "События:",
+    ]
+    for row in rows:
+        try:
+            cid = int(row[8]) if len(row) > 8 and row[8] else None
+        except ValueError:
+            cid = None
+        channel = str(cid) if cid is not None else "неизвестен"
+        title = titles.get(cid, "") if cid is not None else ""
+        if title:
+            channel += f" ({title})"
+        line = f"- {row[0]} — {row[1]}, канал {channel}"
+        link_name = row[5].lstrip("'") if len(row) > 5 else ""
+        if link_name and link_name != NO_LINK:
+            line += f", ссылка: {link_name}"
+        duration = row[7] if len(row) > 7 else ""
+        if row[1] == LEFT and duration:
+            line += f", в канале: {duration}"
+        lines.append(line)
+    return "\n".join(lines)
+
+
 class NotificationQueue:
     """Очередь уведомлений; неотправленные хранятся в outbox.jsonl и переживают перезапуск."""
 
@@ -665,7 +713,8 @@ HELP_TEXT = (
     "/stats [ID канала] - статистика по каналам и ссылкам\n"
     "/newlink [ID канала] <название> - создать пригласительную ссылку (до 32 символов)\n"
     "/deletelink [ID канала] <название или URL> - удалить пригласительную ссылку\n"
-    "/export - прислать log.csv"
+    "/export - прислать log.csv\n"
+    "Отправьте @username или ID пользователя - история подписок и отписок по каналам"
 )
 
 
@@ -848,6 +897,17 @@ def create_dispatcher(
         await message.answer(
             f'Ссылка "{entry["name"]}" удалена, подписки и отписки по ней больше не фиксируются.'
         )
+
+    @dp.message(F.text)
+    async def on_user_lookup(message: Message) -> None:
+        if not (message.from_user and message.from_user.id == owner_id):
+            return
+        if message.chat.type != "private":
+            return
+        text = (message.text or "").strip()
+        if not USERNAME_RE.fullmatch(text):
+            return
+        await message.answer(build_user_history(csv_path, text))
 
     @dp.chat_member(ChatMemberUpdatedFilter(JOIN_TRANSITION))
     async def on_join(event: ChatMemberUpdated) -> None:
